@@ -37,8 +37,9 @@ static pthread_mutex_t histogram_mutex = PTHREAD_MUTEX_INITIALIZER;
 ChunkList compute_chunks(Box box) {
   ChunkList out = {.chunks = NULL, .count = 0};
 
-  if (box_is_empty(box))
+  if (box_is_empty(box)) {
     return out;
+  }
 
   int height = box.bottom - box.top + 1;
   int width = box.right - box.left + 1;
@@ -65,10 +66,12 @@ ChunkList compute_chunks(Box box) {
       ch.bottom = top + CHUNK - 1;
       ch.right = left + CHUNK - 1;
 
-      if (ch.bottom > box.bottom)
+      if (ch.bottom > box.bottom) {
         ch.bottom = box.bottom;
-      if (ch.right > box.right)
+      }
+      if (ch.right > box.right) {
         ch.right = box.right;
+      }
 
       out.chunks[idx++] = ch;
     }
@@ -92,14 +95,18 @@ static Box compute_bounding_box(const GridType *g) {
   for (int r = 0; r < g->rows; r++) {
     for (int c = 0; c < g->cols; c++) {
       if (g->cells[r][c]) {
-        if (r < minr)
+        if (r < minr) {
           minr = r;
-        if (c < minc)
+        }
+        if (c < minc) {
           minc = c;
-        if (r > maxr)
+        }
+        if (r > maxr) {
           maxr = r;
-        if (c > maxc)
+        }
+        if (c > maxc) {
           maxc = c;
+        }
       }
     }
   }
@@ -117,17 +124,22 @@ static Box compute_bounding_box(const GridType *g) {
 }
 
 static Box expand_box_clamped(Box b, int rows, int cols) {
-  if (box_is_empty(b))
+  if (box_is_empty(b)) {
     return b;
+  }
 
-  if (b.top > 0)
+  if (b.top > 0) {
     b.top--;
-  if (b.left > 0)
+  }
+  if (b.left > 0) {
     b.left--;
-  if (b.bottom < rows - 1)
+  }
+  if (b.bottom < rows - 1) {
     b.bottom++;
-  if (b.right < cols - 1)
+  }
+  if (b.right < cols - 1) {
     b.right++;
+  }
   return b;
 }
 
@@ -135,12 +147,14 @@ static inline int count_neighbours(const GridType *g, int r, int c) {
   int cnt = 0;
   for (int dr = -1; dr <= 1; dr++) {
     for (int dc = -1; dc <= 1; dc++) {
-      if (dr == 0 && dc == 0)
+      if (dr == 0 && dc == 0) {
         continue;
+      }
       int rr = r + dr;
       int cc = c + dc;
-      if (rr < 0 || rr >= g->rows || cc < 0 || cc >= g->cols)
+      if (rr < 0 || rr >= g->rows || cc < 0 || cc >= g->cols) {
         continue;
+      }
       cnt += (g->cells[rr][cc] ? 1 : 0);
     }
   }
@@ -167,11 +181,13 @@ static void *worker(void *vp) {
       unsigned char next_alive = 0;
 
       if (!alive) {
-        if (n == 3)
+        if (n == 3) {
           next_alive = 1;
+        }
       } else {
-        if (n == 2 || n == 3)
+        if (n == 2 || n == 3) {
           next_alive = 1;
+        }
       }
 
       arg->next->cells[r][c] = next_alive;
@@ -179,8 +195,9 @@ static void *worker(void *vp) {
   }
 
   pthread_mutex_lock(&histogram_mutex);
-  for (int i = 0; i < 9; i++)
+  for (int i = 0; i < 9; i++) {
     histogram[i] += arg->local_hist[i];
+  }
   pthread_mutex_unlock(&histogram_mutex);
 
   return NULL;
@@ -201,14 +218,14 @@ void simulate_generation(const GridType *current, GridType *next) {
   ChunkList chunks = compute_chunks(expanded);
   if (chunks.count <= 0 || chunks.chunks == NULL) {
     histogram[0] = (long)current->rows * (long)current->cols;
-    if (chunks.chunks)
+    if (chunks.chunks) {
       free(chunks.chunks);
+    }
     return;
   }
 
   pthread_t *tids = malloc((size_t)chunks.count * sizeof(pthread_t));
-  thread_arg_t *args =
-      malloc((size_t)chunks.count * sizeof(thread_arg_t));
+  thread_arg_t *args = malloc((size_t)chunks.count * sizeof(thread_arg_t));
 
   if (!tids || !args) {
     for (int i = 0; i < chunks.count; i++) {
@@ -229,8 +246,9 @@ void simulate_generation(const GridType *current, GridType *next) {
       pthread_create(&tids[i], NULL, worker, &args[i]);
     }
 
-    for (int i = 0; i < chunks.count; i++)
+    for (int i = 0; i < chunks.count; i++) {
       pthread_join(tids[i], NULL);
+    }
 
     free(tids);
     free(args);
@@ -241,22 +259,25 @@ void simulate_generation(const GridType *current, GridType *next) {
                    (long)(expanded.right - expanded.left + 1);
   long total_cells = (long)current->rows * (long)current->cols;
   long outside = total_cells - box_cells;
-  if (outside > 0)
+  if (outside > 0) {
     histogram[0] += outside;
+  }
 }
 
 static void print_grid(const GridType *g) {
   for (int r = 0; r < g->rows; r++) {
-    for (int c = 0; c < g->cols; c++)
+    for (int c = 0; c < g->cols; c++) {
       putchar(g->cells[r][c] ? '#' : '.');
+    }
     putchar('\n');
   }
 }
 
 static void print_histogram(int gen) {
   printf("Generation %d:", gen);
-  for (int i = 0; i < 9; i++)
+  for (int i = 0; i < 9; i++) {
     printf(" %ld", histogram[i]);
+  }
   printf("\n");
 }
 
@@ -267,8 +288,9 @@ static void display(const GridType *g, int gen) {
   int dr = g->rows < 60 ? g->rows : 60;
   int dc = g->cols < 120 ? g->cols : 120;
   for (int r = 0; r < dr; r++) {
-    for (int c = 0; c < dc; c++)
+    for (int c = 0; c < dc; c++) {
       putchar(g->cells[r][c] ? '#' : '.');
+    }
     putchar('\n');
   }
   print_histogram(gen);
