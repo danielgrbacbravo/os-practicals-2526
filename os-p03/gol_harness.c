@@ -160,7 +160,7 @@ static inline int count_neighbours(const GridType *g, int r, int c) {
   }
   return cnt;
 }
-
+// everythin the thread needs to know
 typedef struct {
   const GridType *current;
   GridType *next;
@@ -171,12 +171,15 @@ typedef struct {
 static void *worker(void *vp) {
   thread_arg_t *arg = (thread_arg_t *)vp;
   memset(arg->local_hist, 0, sizeof(arg->local_hist));
-
+  // for each cell in the chunk
   for (int r = arg->chunk.top; r <= arg->chunk.bottom; r++) {
     for (int c = arg->chunk.left; c <= arg->chunk.right; c++) {
+      // count how many neighbours there are
       int n = count_neighbours(arg->current, r, c);
+      // increment the threads histogram
       arg->local_hist[n]++;
 
+      // then like, we actually update if the cell will be alive next round
       unsigned char alive = arg->current->cells[r][c];
       unsigned char next_alive = 0;
 
@@ -193,7 +196,7 @@ static void *worker(void *vp) {
       arg->next->cells[r][c] = next_alive;
     }
   }
-
+  // after that we update the main one, we lock it cuz race conditions
   pthread_mutex_lock(&histogram_mutex);
   for (int i = 0; i < 9; i++) {
     histogram[i] += arg->local_hist[i];
@@ -224,36 +227,22 @@ void simulate_generation(const GridType *current, GridType *next) {
     return;
   }
 
-  pthread_t *tids = malloc((size_t)chunks.count * sizeof(pthread_t));
-  thread_arg_t *args = malloc((size_t)chunks.count * sizeof(thread_arg_t));
+  for (int i = 0; i < chunks.count; i++) {
+    thread_arg_t arg;
+    arg.current = current;
+    arg.next = next;
+    arg.chunk = chunks.chunks[i];
 
-  if (!tids || !args) {
-    for (int i = 0; i < chunks.count; i++) {
-      thread_arg_t a;
-      a.current = current;
-      a.next = next;
-      a.chunk = chunks.chunks[i];
-      worker(&a);
+    pthread_t tid;
+    int rc = pthread_create(&tid, NULL, worker, &arg);
+    if (rc == 0) {
+      pthread_join(tid, NULL);
+    } else {
+      worker(&arg);
     }
-    free(tids);
-    free(args);
-    free(chunks.chunks);
-  } else {
-    for (int i = 0; i < chunks.count; i++) {
-      args[i].current = current;
-      args[i].next = next;
-      args[i].chunk = chunks.chunks[i];
-      pthread_create(&tids[i], NULL, worker, &args[i]);
-    }
-
-    for (int i = 0; i < chunks.count; i++) {
-      pthread_join(tids[i], NULL);
-    }
-
-    free(tids);
-    free(args);
-    free(chunks.chunks);
   }
+
+  free(chunks.chunks);
 
   long box_cells = (long)(expanded.bottom - expanded.top + 1) *
                    (long)(expanded.right - expanded.left + 1);
