@@ -35,50 +35,49 @@ static long histogram[9];
 static pthread_mutex_t histogram_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 ChunkList compute_chunks(Box box) {
-  ChunkList out = {.chunks = NULL, .count = 0};
+  ChunkList chunk_list = {.chunks = NULL, .count = 0};
+  if (box_is_empty(box))
+    return chunk_list;
 
-  if (box_is_empty(box)) {
-    return out;
+  const int box_top = box.top, box_bottom = box.bottom;
+  const int box_left = box.left, box_right = box.right;
+
+  const int box_height = box_bottom - box_top + 1;
+  const int box_width = box_right - box_left + 1;
+
+  const int num_chunk_rows = (box_height + CHUNK - 1) / CHUNK;
+  const int num_chunk_cols = (box_width + CHUNK - 1) / CHUNK;
+
+  chunk_list.count = num_chunk_rows * num_chunk_cols;
+  chunk_list.chunks = malloc((size_t)chunk_list.count * sizeof(Box));
+  if (!chunk_list.chunks) {
+    chunk_list.count = 0;
+    return chunk_list;
   }
 
-  int height = box.bottom - box.top + 1;
-  int width = box.right - box.left + 1;
+  int chunk_index = 0;
+  for (int chunk_row = 0; chunk_row < num_chunk_rows; chunk_row++) {
+    int chunk_start_row = box_top + chunk_row * CHUNK;
+    int chunk_end_row = chunk_start_row + CHUNK;
+    int max_row_exclusive = box_bottom + 1;
+    if (chunk_end_row > max_row_exclusive)
+      chunk_end_row = max_row_exclusive;
 
-  int nrows = (height + CHUNK - 1) / CHUNK;
-  int ncols = (width + CHUNK - 1) / CHUNK;
+    for (int chunk_col = 0; chunk_col < num_chunk_cols; chunk_col++) {
+      int chunk_start_col = box_left + chunk_col * CHUNK;
+      int chunk_end_col = chunk_start_col + CHUNK;
+      int max_col_exclusive = box_right + 1;
+      if (chunk_end_col > max_col_exclusive)
+        chunk_end_col = max_col_exclusive;
 
-  out.count = nrows * ncols;
-  out.chunks = malloc((size_t)out.count * sizeof(Box));
-  if (!out.chunks) {
-    out.count = 0;
-    return out;
-  }
-
-  int idx = 0;
-  for (int i = 0; i < nrows; i++) {
-    for (int j = 0; j < ncols; j++) {
-      int top = box.top + i * CHUNK;
-      int left = box.left + j * CHUNK;
-
-      Box ch;
-      ch.top = top;
-      ch.left = left;
-      ch.bottom = top + CHUNK - 1;
-      ch.right = left + CHUNK - 1;
-
-      if (ch.bottom > box.bottom) {
-        ch.bottom = box.bottom;
-      }
-      if (ch.right > box.right) {
-        ch.right = box.right;
-      }
-
-      out.chunks[idx++] = ch;
+      chunk_list.chunks[chunk_index++] = (Box){.top = chunk_start_row,
+                                               .left = chunk_start_col,
+                                               .bottom = chunk_end_row - 1,
+                                               .right = chunk_end_col - 1};
     }
   }
-  return out;
+  return chunk_list;
 }
-
 static inline Box empty_box(void) {
   Box b;
   b.top = -1;
@@ -88,77 +87,80 @@ static inline Box empty_box(void) {
   return b;
 }
 
-static Box compute_bounding_box(const GridType *g) {
-  int minr = g->rows, minc = g->cols;
-  int maxr = -1, maxc = -1;
+static Box compute_bounding_box(const GridType *grid) {
+  int min_row = grid->rows, min_col = grid->cols;
+  int max_row = -1, max_col = -1;
 
-  for (int r = 0; r < g->rows; r++) {
-    for (int c = 0; c < g->cols; c++) {
-      if (g->cells[r][c]) {
-        if (r < minr) {
-          minr = r;
+  for (int row = 0; row < grid->rows; row++) {
+    for (int col = 0; col < grid->cols; col++) {
+      if (grid->cells[row][col]) {
+        if (row < min_row) {
+          min_row = row;
         }
-        if (c < minc) {
-          minc = c;
+        if (col < min_col) {
+          min_col = col;
         }
-        if (r > maxr) {
-          maxr = r;
+        if (row > max_row) {
+          max_row = row;
         }
-        if (c > maxc) {
-          maxc = c;
+        if (col > max_col) {
+          max_col = col;
         }
       }
     }
   }
 
-  if (maxr < 0) {
+  if (max_row < 0) {
     return empty_box();
   }
 
-  Box b;
-  b.top = minr;
-  b.left = minc;
-  b.bottom = maxr;
-  b.right = maxc;
-  return b;
+  Box bounding_box;
+  bounding_box.top = min_row;
+  bounding_box.left = min_col;
+  bounding_box.bottom = max_row;
+  bounding_box.right = max_col;
+  return bounding_box;
 }
 
-static Box expand_box_clamped(Box b, int rows, int cols) {
-  if (box_is_empty(b)) {
-    return b;
+static Box expand_box_clamped(Box bounding_box, int total_rows,
+                              int total_cols) {
+  if (box_is_empty(bounding_box)) {
+    return bounding_box;
   }
 
-  if (b.top > 0) {
-    b.top--;
+  if (bounding_box.top > 0) {
+    bounding_box.top--;
   }
-  if (b.left > 0) {
-    b.left--;
+  if (bounding_box.left > 0) {
+    bounding_box.left--;
   }
-  if (b.bottom < rows - 1) {
-    b.bottom++;
+  if (bounding_box.bottom < total_rows - 1) {
+    bounding_box.bottom++;
   }
-  if (b.right < cols - 1) {
-    b.right++;
+  if (bounding_box.right < total_cols - 1) {
+    bounding_box.right++;
   }
-  return b;
+  return bounding_box;
 }
 
-static inline int count_neighbours(const GridType *g, int r, int c) {
-  int cnt = 0;
-  for (int dr = -1; dr <= 1; dr++) {
-    for (int dc = -1; dc <= 1; dc++) {
-      if (dr == 0 && dc == 0) {
+static inline int count_neighbours(const GridType *grid, int cell_row,
+                                   int cell_col) {
+  int neighbour_count = 0;
+  for (int row_offset = -1; row_offset <= 1; row_offset++) {
+    for (int col_offset = -1; col_offset <= 1; col_offset++) {
+      if (row_offset == 0 && col_offset == 0) {
         continue;
       }
-      int rr = r + dr;
-      int cc = c + dc;
-      if (rr < 0 || rr >= g->rows || cc < 0 || cc >= g->cols) {
+      int neighbour_row = cell_row + row_offset;
+      int neighbour_col = cell_col + col_offset;
+      if (neighbour_row < 0 || neighbour_row >= grid->rows ||
+          neighbour_col < 0 || neighbour_col >= grid->cols) {
         continue;
       }
-      cnt += (g->cells[rr][cc] ? 1 : 0);
+      neighbour_count += (grid->cells[neighbour_row][neighbour_col] ? 1 : 0);
     }
   }
-  return cnt;
+  return neighbour_count;
 }
 // everythin the thread needs to know
 typedef struct {
@@ -168,89 +170,94 @@ typedef struct {
   long local_hist[9];
 } thread_arg_t;
 
-static void *worker(void *vp) {
-  thread_arg_t *arg = (thread_arg_t *)vp;
-  memset(arg->local_hist, 0, sizeof(arg->local_hist));
-  // for each cell in the chunk
-  for (int r = arg->chunk.top; r <= arg->chunk.bottom; r++) {
-    for (int c = arg->chunk.left; c <= arg->chunk.right; c++) {
-      // count how many neighbours there are
-      int n = count_neighbours(arg->current, r, c);
-      // increment the threads histogram
-      arg->local_hist[n]++;
+static void *worker(void *void_pointer) {
+  thread_arg_t *thread_arguments = (thread_arg_t *)void_pointer;
+  memset(thread_arguments->local_hist, 0, sizeof(thread_arguments->local_hist));
+  // For each cell in the assigned chunk
+  for (int row = thread_arguments->chunk.top;
+       row <= thread_arguments->chunk.bottom; row++) {
+    for (int col = thread_arguments->chunk.left;
+         col <= thread_arguments->chunk.right; col++) {
+      // Count how many neighbors there are
+      int neighbor_count =
+          count_neighbours(thread_arguments->current, row, col);
+      // Increment the thread's local histogram
+      thread_arguments->local_hist[neighbor_count]++;
 
-      // then like, we actually update if the cell will be alive next round
-      unsigned char alive = arg->current->cells[r][c];
-      unsigned char next_alive = 0;
+      // Determine if the cell will be alive in the next generation
+      unsigned char is_currently_alive =
+          thread_arguments->current->cells[row][col];
+      unsigned char will_be_alive_next = 0;
 
-      if (!alive) {
-        if (n == 3) {
-          next_alive = 1;
+      if (!is_currently_alive) {
+        if (neighbor_count == 3) {
+          will_be_alive_next = 1;
         }
       } else {
-        if (n == 2 || n == 3) {
-          next_alive = 1;
+        if (neighbor_count == 2 || neighbor_count == 3) {
+          will_be_alive_next = 1;
         }
       }
 
-      arg->next->cells[r][c] = next_alive;
+      thread_arguments->next->cells[row][col] = will_be_alive_next;
     }
   }
-  // after that we update the main one, we lock it cuz race conditions
   pthread_mutex_lock(&histogram_mutex);
   for (int i = 0; i < 9; i++) {
-    histogram[i] += arg->local_hist[i];
+    histogram[i] += thread_arguments->local_hist[i];
   }
   pthread_mutex_unlock(&histogram_mutex);
 
   return NULL;
 }
-
 void simulate_generation(const GridType *current, GridType *next) {
+  next->rows = current->rows;
+  next->cols = current->cols;
+
+  // Ensure cells outside expanded bounding box are dead
+  memset(next->cells, 0, sizeof(next->cells));
+
   memset(histogram, 0, sizeof(histogram));
 
-  Box bb = compute_bounding_box(current);
-
-  if (box_is_empty(bb)) {
+  Box bounding_box = compute_bounding_box(current);
+  if (box_is_empty(bounding_box)) {
     histogram[0] = (long)current->rows * (long)current->cols;
     return;
   }
 
-  Box expanded = expand_box_clamped(bb, current->rows, current->cols);
+  Box expanded_bounding_box =
+      expand_box_clamped(bounding_box, current->rows, current->cols);
+  ChunkList chunk_list = compute_chunks(expanded_bounding_box);
 
-  ChunkList chunks = compute_chunks(expanded);
-  if (chunks.count <= 0 || chunks.chunks == NULL) {
-    histogram[0] = (long)current->rows * (long)current->cols;
-    if (chunks.chunks) {
-      free(chunks.chunks);
-    }
-    return;
+  pthread_t *threads = malloc((size_t)chunk_list.count * sizeof(pthread_t));
+  thread_arg_t *thread_arguments =
+      malloc((size_t)chunk_list.count * sizeof(thread_arg_t));
+
+  for (int chunk_index = 0; chunk_index < chunk_list.count; chunk_index++) {
+    thread_arguments[chunk_index].current = current;
+    thread_arguments[chunk_index].next = next;
+    thread_arguments[chunk_index].chunk = chunk_list.chunks[chunk_index];
+
+    pthread_create(&threads[chunk_index], NULL, worker,
+                   &thread_arguments[chunk_index]);
   }
 
-  for (int i = 0; i < chunks.count; i++) {
-    thread_arg_t arg;
-    arg.current = current;
-    arg.next = next;
-    arg.chunk = chunks.chunks[i];
-
-    pthread_t tid;
-    int rc = pthread_create(&tid, NULL, worker, &arg);
-    if (rc == 0) {
-      pthread_join(tid, NULL);
-    } else {
-      worker(&arg);
-    }
+  for (int chunk_index = 0; chunk_index < chunk_list.count; chunk_index++) {
+    pthread_join(threads[chunk_index], NULL);
   }
 
-  free(chunks.chunks);
+  long number_of_cells_in_box =
+      (long)(expanded_bounding_box.bottom - expanded_bounding_box.top + 1) *
+      (long)(expanded_bounding_box.right - expanded_bounding_box.left + 1);
+  long total_number_of_cells = (long)current->rows * (long)current->cols;
+  long number_of_cells_outside_box =
+      total_number_of_cells - number_of_cells_in_box;
+  if (number_of_cells_outside_box > 0)
+    histogram[0] += number_of_cells_outside_box;
 
-  long box_cells = (long)(expanded.bottom - expanded.top + 1) *
-                   (long)(expanded.right - expanded.left + 1);
-  long total_cells = (long)current->rows * (long)current->cols;
-  long outside = total_cells - box_cells;
-  if (outside > 0) {
-    histogram[0] += outside;
-  }
+  free(threads);
+  free(thread_arguments);
+  free(chunk_list.chunks);
 }
 
 static void print_grid(const GridType *g) {
